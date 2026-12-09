@@ -59,6 +59,9 @@ INIZIO_GIORNATA = {
     10: "2026-10-30",
     11: "2026-11-05",
     12: "2026-11-20",
+    13: "2026-11-27",
+    14: "2026-12-04",
+    15: "2026-12-11",
 }
 
 GIORNATE = ["prima", "seconda", "terza", "quarta", "quinta", "sesta", "settima", "ottava",
