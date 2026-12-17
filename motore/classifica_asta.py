@@ -13,8 +13,8 @@ giornata**, costruito in tre pezzi che si possono spiegare a voce:
    ruolo e prezzo per chi non ha ancora segnato; il rigorista prende un extra.
 3. **Disponibilita'**: quante volte e' finito in pagella rispetto alle giornate
    giocate (in pagella ci vai se giochi), corretta se l'ultima notizia lo da'
-   infortunato: si toglie la quota di giornate che perde da qui a fine
-   stagione (breve 3%, settimane 9%, mesi 30%, fino al 2027 45%, crociato 75%).
+   infortunato: dalle note si ricava la data di rientro e si toglie la quota
+   di giornate che perde da qui a fine stagione.
 
 atteso = disponibilita' x (voto atteso + bonus attesi)
 
@@ -32,7 +32,7 @@ Uso:
 import json
 import re
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 RADICE = Path(__file__).resolve().parent.parent
@@ -69,11 +69,36 @@ PESO_PRIORI_BONUS = 4.0
 # Soglie del verdetto: quante posizioni di differenza, in frazione del ruolo
 SOGLIA_VERDETTO = 0.12
 
-# Le parole che dicono quanto dura uno stop, dalla piu' grave alla meno grave.
-STOP_STAGIONE = re.compile(r"(crociato|stagione finita)", re.I)
-STOP_2027 = re.compile(r"(2027|gennaio|quattro mesi|[4-9]\s*mesi)", re.I)
-STOP_LUNGO = re.compile(r"(\d+\s*mesi|due mesi|tre mesi|quattro mesi|fine novembre|dicembre|gennaio|2027|crociato|operat|frattur|stagione finita)", re.I)
-STOP_MEDIO = re.compile(r"(un mese|mese|\d+\s*settimane|40 giorni|30 giorni|50 giorni|lesione)", re.I)
+# --- Quanto dura uno stop ---
+# Fino al 17/12/2026 contavano le parole: "gennaio" o "2027" valevano sempre mezza
+# stagione persa. Giusto a settembre, sbagliato a meta' dicembre, quando sono due
+# giornate. Adesso dalle note si ricava una data, e si contano le giornate.
+STOP_STAGIONE = re.compile(r"(?<!rischio )(?<!rischio di )(crociato|stagione (?:\w+ )?finita)", re.I)
+MESI = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto",
+        "settembre", "ottobre", "novembre", "dicembre"]
+NUMERI = {"un": 1, "uno": 1, "una": 1, "due": 2, "tre": 3, "quattro": 4, "cinque": 5, "sei": 6, "sette": 7,
+          "otto": 8, "nove": 9, "dieci": 10, "un paio di": 2, "qualche": 3, "alcuni": 3, "alcune": 3}
+GIORNI = {"giorn": 1, "settiman": 7, "mes": 30}
+_NUMERO = r"(\d+|" + "|".join(sorted(NUMERI, key=len, reverse=True)) + ")"
+# "due mesi e mezzo", "6-8 settimane", "2 o 3 mesi"; non "da un mese" ne' "due mesi fa", che guardano indietro
+DURATA = re.compile(r"(?<!\bda )(?<!\w)(?:" + _NUMERO + r"\s*(?:-|/|o|a)\s*)?" + _NUMERO
+                    + r"\s+(giorn|settiman|mes)\w*\b( e mezzo)?(?!\s+fa\b)", re.I)
+GIORNO_MESE = re.compile(r"\b(\d{1,2})\s*(?:/\s*(1[0-2]|0?[1-9])\b(?!/)|(" + "|".join(MESI) + r")\b)", re.I)
+SOLO_MESE = re.compile(r"(inizio|prim[ai] \w+ di|meta'?|metà|fine)?\s*(?:di |del mese di )?\b(" + "|".join(MESI) + r")\b( inoltrato)?", re.I)
+GIORNO_DEL_MESE = {"inizio": 5, "meta": 15, "metà": 15, "fine": 28, "prima": 7, "primi": 7}
+STOP_LUNGO = re.compile(r"(molto lungo|lungo stop|fuori a lungo|a lungo fuori|lungodegente|tempi di recupero lunghi)", re.I)
+# Senza nessun tempo scritto, quanto dura di solito uno stop cosi' (giorni dalla nota)
+STOP_TIPICO = [(re.compile(r"(operat|operazione|intervento chirurgico|frattur)", re.I), 60),
+               (re.compile(r"(lesione|stirament)", re.I), 30), (re.compile(""), 10)]
+# Chi doveva gia' essere tornato e non c'e' ancora: si concede un'altra settimana e mezza
+RITARDO = 10
+# Le note scritte a ridosso dell'ultima si completano a vicenda; quelle piu' vecchie sono superate
+NOTE_VICINE = 21
+# L'inizio delle giornate che mancano. Fino alla 21ª sono date gia' uscite; dalla
+# 22ª una a settimana, con una sosta a fine marzo: e' una stima, e basta a contare.
+INIZIO_PROSSIME = {16: "2026-12-18", 17: "2027-01-02", 18: "2027-01-05", 19: "2027-01-09", 20: "2027-01-15",
+                   21: "2027-01-22"}
+SOSTA_MARZO = date(2027, 3, 22)
 
 
 def percentile_per_prezzo(voci):
@@ -178,13 +203,66 @@ def bonus_da_eventi(voti, ruolo):
     return tot
 
 
-def stop_infortunio(voce):
-    """Quanto dura lo stop, letto dall'ultima nota di infortunio: lungo, medio
-    o breve. Restituisce (fattore, parola)."""
-    # Il fattore e' la quota di stagione che gli resta: la classifica dice
-    # quanto fa a giornata da qui alla 38ª, e dalla 6ª (la prima dopo l'asta)
-    # ne restano 33. Uno stop di dieci giorni ne costa una, non un quarto di
-    # stagione come col vecchio 0.75 (deciso con Marco il 7/10/2026).
+def inizi_giornate():
+    """La data d'inizio di ogni giornata dalla 16ª alla 38ª."""
+    inizi = {n: date.fromisoformat(d) for n, d in INIZIO_PROSSIME.items()}
+    for n in range(max(inizi) + 1, 39):
+        inizi[n] = inizi[n - 1] + timedelta(days=7)
+        if inizi[n - 1] < SOSTA_MARZO <= inizi[n]:
+            inizi[n] += timedelta(days=7)
+    return inizi
+
+
+def rientro_da_nota(testo, scritta):
+    """La data di rientro che si legge in una nota scritta quel giorno, o None.
+    Se la nota dice piu' tempi vale il piu' lungo: "45 giorni, rientro a meta'
+    febbraio" e' febbraio."""
+    date_lette = []
+
+    def aggiungi(anno, mese, giorno):
+        try:
+            d = date(anno, mese, giorno)
+        except ValueError:
+            return
+        if d <= scritta:
+            d = date(anno + 1, mese, giorno if (mese, giorno) != (2, 29) else 28)
+        # un mese lontano piu' di otto mesi e' quasi sempre quello passato ("la lesione di novembre")
+        if (d - scritta).days <= 240:
+            date_lette.append(d)
+
+    for m in GIORNO_MESE.finditer(testo):
+        mese = int(m.group(2)) if m.group(2) else MESI.index(m.group(3).lower()) + 1
+        aggiungi(scritta.year, mese, int(m.group(1)))
+    senza_giorni = GIORNO_MESE.sub(" ", testo)
+    for m in SOLO_MESE.finditer(senza_giorni):
+        # "cerca un centravanti per gennaio" e "contratto in scadenza a giugno" non sono rientri
+        if re.search(r"(\bper|mercato di|scadenza (a|nel|il))\s*$", senza_giorni[:m.start(2)], re.I):
+            continue
+        quando = (m.group(1) or "").lower().replace("'", "").split(" ")[0]
+        giorno = 20 if m.group(3) else GIORNO_DEL_MESE.get(quando, 15)
+        aggiungi(scritta.year, MESI.index(m.group(2).lower()) + 1, giorno)
+    for m in DURATA.finditer(testo):
+        n = m.group(2).lower()
+        if n == "qualche" and m.group(3).lower() == "giorn":
+            continue  # "qualche giorno di riposo" non e' un tempo di recupero
+        giorni = (int(n) if n.isdigit() else NUMERI[n]) * GIORNI[m.group(3).lower()]
+        if m.group(4):
+            giorni += GIORNI[m.group(3).lower()] // 2
+        date_lette.append(scritta + timedelta(days=giorni))
+    if not date_lette:
+        # "torna nel 2027", "2026 finito": si sa solo che salta quel che resta dell'anno
+        if str(scritta.year + 1) in testo or re.search(rf"(natale|{scritta.year} e' finito|{scritta.year} finito)", testo, re.I):
+            oltre = re.search(r"non (rientra|torna)\b[^,;.]*inizio", testo, re.I)
+            date_lette.append(date(scritta.year + 1, 2, 1) if oltre else date(scritta.year + 1, 1, 5))
+    if STOP_LUNGO.search(testo):
+        date_lette.append(scritta + timedelta(days=60))
+    return max(date_lette) if date_lette else None
+
+
+def stop_infortunio(voce, oggi=None):
+    """Quanto dura lo stop: (fattore, parola). Il fattore e' la quota delle
+    giornate rimaste che giochera', la parola dice da dove viene il conto."""
+    oggi = oggi or date.today()
     note = [n for n in voce["note"] if n["tipo"] == "infortunio"]
     if not note:
         return 0.97, "stop non quantificato"
@@ -194,13 +272,34 @@ def stop_infortunio(voce):
     testo = " ".join(n["testo"] for n in recenti)
     if STOP_STAGIONE.search(testo):
         return 0.25, "stop di stagione"
-    if STOP_2027.search(testo):
-        return 0.55, "fuori fino al 2027"
-    if STOP_LUNGO.search(testo):
-        return 0.70, "stop di mesi"
-    if STOP_MEDIO.search(testo):
-        return 0.91, "stop di settimane"
-    return 0.97, "stop breve"
+    ultima = date.fromisoformat(recenti[0]["data"])
+    letti = []  # (data della nota, rientro, il rientro e' scritto nella nota?)
+    for n in recenti:
+        quando = date.fromisoformat(n["data"])
+        d = rientro_da_nota(n["testo"], quando)
+        if d:
+            letti.append((quando, d, True))
+        elif STOP_TIPICO[0][0].search(n["testo"]):
+            # un'operazione senza tempi scritti pesa piu' di un "5 giorni" di prima
+            letti.append((quando, quando + timedelta(days=STOP_TIPICO[0][1]), False))
+    # la stima cade appena una nota dello stesso giorno o successiva scrive una data
+    scritte = [quando for quando, _, scritto in letti if scritto]
+    letti = [x for x in letti if x[2] or not scritte or x[0] > max(scritte)]
+    scelti = [x for x in letti if (ultima - x[0]).days <= NOTE_VICINE] or letti
+    if scelti:
+        _, rientro, scritto = max(scelti, key=lambda x: x[1])
+    else:
+        giorni = next(g for parole, g in STOP_TIPICO if parole.search(testo))
+        rientro, scritto = ultima + timedelta(days=giorni), False
+    fonte = "rientro verso il" if scritto else "tempi non scritti, stimo il"
+    if rientro <= oggi:
+        rientro = oggi + timedelta(days=RITARDO)
+        fonte = "in ritardo sui tempi, stimo il" if scritto else fonte
+    restano = [d for d in inizi_giornate().values() if d >= oggi]
+    perse = sum(d < rientro for d in restano)
+    fattore = max(0.25, 1 - perse / len(restano)) if restano else 1.0
+    salta = "non salta giornate" if not perse else f"salta {'una giornata' if perse == 1 else f'{perse} giornate'}"
+    return round(fattore, 2), f"{fonte} {rientro.day}/{rientro.month}, {salta}"
 
 
 def valuta(g, voce, pct, squadra):
