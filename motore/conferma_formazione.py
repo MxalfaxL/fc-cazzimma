@@ -113,7 +113,13 @@ def main(argv):
         if not vai:
             print("\nProva: non ho scritto niente. Con --vai scrivo (solo su richiesta di Marco).")
             return
-        nuova = dict(voce, quando=int(time.time() * 1000))
+        # Solo i campi che scrive il tasto dell'app, e niente null: l'app legge
+        # +null come 0 e mostrerebbe "attesi 0" (la 6a non ha i punti attesi).
+        # Se il file porta gia' l'ora dell'invio vero (la 6a, confermata due
+        # mesi dopo) si tiene quella: "mandata il" deve dire quando e' partita.
+        nuova = {k: voce[k] for k in ("modulo", "totale", "mod", "undici", "panchina")
+                 if voce.get(k) is not None}
+        nuova["quando"] = voce.get("quando") or int(time.time() * 1000)
         stato.setdefault("formazioni", {})[str(giornata)] = nuova
         stato["v"] = (stato.get("v") or 0) + 1
         scrivi_remoto(stato, sha, f"conferma giornata {giornata} dal Mac, su richiesta di Marco — v{stato['v']}")
